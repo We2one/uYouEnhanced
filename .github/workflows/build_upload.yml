@@ -59,10 +59,12 @@ concurrency:
 jobs:
   build:
     name: Build uYouEnhanced
-    # macOS 14 (arm64) images were retired and can no longer be scheduled.
-    # macOS 15 / macOS 26 arm64 images are available; ARM64 matters because the
-    # Alderis subproject builds an .xcarchive that must match the runner CPU.
-    runs-on: macos-15
+    # macOS 14 images are retired and rejected at scheduling time. The arm64
+    # macOS 15/macOS 26 runners are heavily capacity constrained, so a job can
+    # sit in the queue and be dropped without ever starting. Use the Intel
+    # macOS 15 image instead: the produced binaries stay arm64 because the
+    # architecture comes from the Makefile's ARCHS=arm64, not from the host.
+    runs-on: macos-15-intel
     permissions:
       contents: write
     outputs:
