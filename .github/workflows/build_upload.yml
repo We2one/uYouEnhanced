@@ -151,7 +151,8 @@ jobs:
           echo "==> Found app bundle: $APP_DIR"
 
           # Read the version from the IPA itself instead of trusting the filename.
-          youtube_version=$(defaults read "$(pwd)/${APP_DIR%.app}/Info" CFBundleVersion)
+          # PlistBuddy takes the plist path directly, so the ".app" suffix stays.
+          youtube_version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP_DIR/Info.plist")
           echo "==> YouTube v$youtube_version downloaded!"
           echo "youtube_version=$youtube_version" >> "$GITHUB_OUTPUT"
         env:
