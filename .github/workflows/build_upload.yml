@@ -51,7 +51,7 @@ on:
         default: true
         required: false
         type: boolean
-  
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -59,7 +59,10 @@ concurrency:
 jobs:
   build:
     name: Build uYouEnhanced
-    runs-on: macos-14
+    # macOS 14 (arm64) images were retired and can no longer be scheduled.
+    # macOS 15 / macOS 26 arm64 images are available; ARM64 matters because the
+    # Alderis subproject builds an .xcarchive that must match the runner CPU.
+    runs-on: macos-15
     permissions:
       contents: write
     outputs:
@@ -87,7 +90,7 @@ jobs:
         run: brew install ldid dpkg make
 
       - name: Set PATH environment variable
-        run: echo "$(brew --prefix make)/libexec/gnubin" >> $GITHUB_PATH 
+        run: echo "$(brew --prefix make)/libexec/gnubin" >> $GITHUB_PATH
 
       - name: Setup Theos
         uses: actions/checkout@v5
@@ -96,7 +99,7 @@ jobs:
           ref: master
           path: theos
           submodules: recursive
-      
+
       - name: SDK Caching
         id: SDK
         uses: actions/cache@v4.3.0
@@ -110,11 +113,12 @@ jobs:
       - name: Download iOS SDK
         if: steps.SDK.outputs.cache-hit != 'true'
         run: |
+          mkdir -p "$THEOS/sdks"
           git clone --quiet -n --depth=1 --filter=tree:0 https://github.com/aricloverALT/sdks/
           cd sdks
           git sparse-checkout set --no-cone iPhoneOS${{ inputs.sdk_version }}.sdk
           git checkout
-          mv *.sdk $THEOS/sdks
+          mv *.sdk "$THEOS/sdks/"
         env:
           THEOS: ${{ github.workspace }}/theos
 
@@ -132,46 +136,61 @@ jobs:
         env:
           THEOS: ${{ github.workspace }}/theos
 
-      - name: Hash YT ipa url
-        run: |
-          URL_YT="$(jq -r '.inputs.decrypted_youtube_url' $GITHUB_EVENT_PATH)"
-          echo ::add-mask::$URL_YT
-          echo URL_YT=$URL_YT >> $GITHUB_ENV
-
-      - name: Prepare YouTube iPA
+      - name: Download Decrypted YouTube iPA
         id: prepare_youtube
         run: |
-          wget "$YOUTUBE_URL" --quiet --no-verbose -O main/YouTube.ipa
-          cd ${{ github.workspace }}/main
-          mv YouTube.ipa YouTube.zip
-          unzip -q YouTube.zip
-          youtube_version=$(defaults read "$(pwd)/Payload/YouTube.app/Info" CFBundleVersion)
+          set -euo pipefail
+          wget "$INPUT_URL" --quiet --no-verbose -O main/YouTube.ipa
+          cd "$GITHUB_WORKSPACE/main"
+          unzip -q -o YouTube.ipa -d .
+          rm -f YouTube.ipa
+
+          APP_DIR="$(ls -d Payload/*.app | head -n1)"
+          echo "==> Found app bundle: $APP_DIR"
+
+          # Read the version from the IPA itself instead of trusting the filename.
+          youtube_version=$(defaults read "$(pwd)/${APP_DIR%.app}/Info" CFBundleVersion)
           echo "==> YouTube v$youtube_version downloaded!"
-          sed -i '' "17s#.*#YOUTUBE_VERSION = ${youtube_version}#g" Makefile
-          echo "youtube_version=${youtube_version}" >> $GITHUB_OUTPUT
-
+          echo "youtube_version=$youtube_version" >> "$GITHUB_OUTPUT"
         env:
-          THEOS: ${{ github.workspace }}/theos
-          YOUTUBE_URL: ${{ env.URL_YT }}
+          INPUT_URL: ${{ inputs.decrypted_youtube_url }}
 
-      - name: Fix compiling & Build Package
+      - name: Build Package
         id: build_package
         run: |
+          set -euo pipefail
           mkdir -p theos/lib/iphone/rootless
-          cd ${{ github.workspace }}/main
-          sed -i '' "30s#.*#BUNDLE_ID = ${{ env.BUNDLE_ID }}#g" Makefile                          # Modify the bundle ID
-          sed -i '' "29s#.*#DISPLAY_NAME = ${{ env.APP_NAME }}#g" Makefile                        # Modify the app name
-          sed -i '' "1s#.*#export TARGET = iphone:clang:${{ inputs.sdk_version }}:14.0#g" Makefile # Modify the SDK version
-          make package THEOS_PACKAGE_SCHEME=rootless IPA=Payload/YouTube.app FINALPACKAGE=1
-          echo "package=$(ls -t packages | head -n1)" >>$GITHUB_OUTPUT
-          echo -e "==> \033[1mSHASUM256: $(shasum -a 256 packages/*.ipa | cut -f1 -d' ')\033[0m"
-          echo -e "==> \033[1mBundle ID: ${{ env.BUNDLE_ID }}\033[0m"
+          cd "$GITHUB_WORKSPACE/main"
 
+          # These values are passed as make variables on purpose. The previous
+          # implementation rewrote the Makefile with `sed -i '' "<lineno>s#..#"`
+          # using line numbers from an older Makefile revision. If any line was
+          # added or removed, the sed calls silently corrupted unrelated
+          # assignments and the build broke. Make variables are position
+          # independent and therefore immune to that class of breakage.
+          make package \
+            THEOS_PACKAGE_SCHEME=rootless \
+            IPA=Payload/YouTube.app \
+            FINALPACKAGE=1 \
+            SDK_VERSION="$SDK_VERSION" \
+            BUNDLE_ID="$BUNDLE_ID" \
+            DISPLAY_NAME="$APP_NAME" \
+            YOUTUBE_VERSION="$YOUTUBE_VERSION" \
+            UYOU_VERSION="$UYOU_VERSION"
+
+          package=$(ls -t packages/*.ipa | head -n1)
+          echo "package=$(basename "$package")" >> "$GITHUB_OUTPUT"
+          echo "==> SHASUM256: $(shasum -a 256 "$package" | cut -f1 -d' ')"
+          echo "==> Bundle ID: $BUNDLE_ID"
+          echo "==> YouTube  : $YOUTUBE_VERSION"
+          echo "==> uYou     : $UYOU_VERSION"
         env:
           THEOS: ${{ github.workspace }}/theos
-          UYOU_VERSION: ${{ inputs.uyou_version }}
+          SDK_VERSION: ${{ inputs.sdk_version }}
           BUNDLE_ID: ${{ inputs.bundle_id }}
           APP_NAME: ${{ inputs.app_name }}
+          YOUTUBE_VERSION: ${{ steps.prepare_youtube.outputs.youtube_version }}
+          UYOU_VERSION: ${{ inputs.uyou_version }}
 
       - name: Upload Artifact
         if: ${{ inputs.upload_artifact }}
@@ -203,18 +222,18 @@ jobs:
     runs-on: ubuntu-latest
     needs: build
     if: ${{ inputs.upload_telegram && needs.build.result == 'success' }}
-    
+
     steps:
       - name: Download Artifact
         uses: actions/download-artifact@v4
         with:
           name: uYouEnhanced_${{ needs.build.outputs.youtube_version }}_${{ needs.build.outputs.uyou_version }}
           path: ./ipa/
-          
+
       - name: Upload files to Telegram
         uses: GentlemanHu/TelegramFileUploader@v1.1.1-fix-channelid
         with:
-          to-who: -1001195484411  # 替换为你的 Telegram 频道 ID
+          to-who: -1001195484411
           message: '新的 uYouEnhanced IPA包构建成功! \n uYou版本是：`${{ needs.build.outputs.uyou_version }}` \n Youtube版本是：`${{ needs.build.outputs.youtube_version }}`'
           files: |
             ./ipa/${{ needs.build.outputs.package_name }}
